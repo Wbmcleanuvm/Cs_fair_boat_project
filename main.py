@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 import threading
 
+
 import serial  # sudo apt install python3-serial
 
 GPS_PORT = serial.Serial("/dev/ttyAMA5", 9600, timeout=1)
@@ -103,6 +104,7 @@ def run_gps():
                 gps_data['lon'] = fix['lon']
                 gps_data['time'] = fix['utc']
     
+
 def main():
     threading.Thread(target=run_gps, daemon=True).start()
     threading.Thread(target=read_distance_mm, daemon=True).start()
@@ -110,14 +112,15 @@ def main():
         writer.write("Depth(cm), lat, lon, gps_time\n")
         while True:
             try:
-                writer.write(f"{depth_data / 10:.1f}, {gps_data['lat']}, {gps_data['lon']}, {gps_data['time']}\n")
+                writer.write(f"{depth_data / 10:.1f}, {gps_data['lat']:.3f}, {gps_data['lon']:.3f}, {gps_data['time']}\n")
             except TypeError:
                 pass
             writer.flush()
             time.sleep(0.2)
+    print()
+
 
 if __name__ == "__main__":
-    print("Running both gps and depth sensor!")
     try:
         main()
     except KeyboardInterrupt:
