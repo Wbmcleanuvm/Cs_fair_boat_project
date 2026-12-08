@@ -1,0 +1,113 @@
+import csv
+import sys
+import time
+from pathlib import Path
+import threading
+
+import serial  # sudo apt install python3-serial
+
+GPS_PORT = serial.Serial("/dev/ttyAMA5", 9600, timeout=1)
+DEPTH_PORT = serial.Serial("/dev/serial0", 115200, timeout=0.2)
+BAUD = 9600
+CSV_PATH = Path(__file__).resolve().parent / "log.csv"
+
+#helper function for gps
+def checksum_ok(line):
+    """Verify the NMEA checksum: XOR of everything between $ and *."""
+    if not line.startswith("$") or "*" not in line:
+        return False
+    body, _, given = line[1:].partition("*")
+    calc = 0
+    for ch in body:
+        calc ^= ord(ch)
+    try:
+        return calc == int(given[:2], 16)
+    except ValueError:
+        return False
+
+#helper function for gps
+def to_degrees(value, hemisphere):
+    """Convert NMEA ddmm.mmmm to signed decimal degrees."""
+    if not value:
+        return None
+    dot = value.index(".")
+    degrees = float(value[: dot - 2])
+    minutes = float(value[dot - 2:])
+    result = degrees + minutes / 60
+    return -result if hemisphere in ("S", "W") else result
+
+#helper function for gps
+def parse_gga(fields):
+    """$xxGGA: time, lat, N/S, lon, E/W, quality, sats, hdop, altitude."""
+    if len(fields) < 10 or fields[6] in ("", "0"):
+        return None  # no fix
+    return {
+        "utc": fields[1],
+        "lat": to_degrees(fields[2], fields[3]),
+        "lon": to_degrees(fields[4], fields[5]),
+        "sats": fields[7],
+        "hdop": fields[8],
+        "alt_m": fields[9],
+    }
+
+#sensor function
+def read_distance_mm(port):
+    port.reset_input_buffer()
+    port.write(b"\x55")  # trigger one measurement
+    data = port.read(4)
+    global depth_data
+    while True:
+        if len(data) != 4:
+            break 
+            #None, f"no reply (got {len(data)} bytes: {data.hex()})"
+        if data[0] != 0xFF:
+            break 
+            #None, f"bad header: {data.hex()}"
+        if (data[0] + data[1] + data[2]) & 0xFF != data[3]:
+            break 
+            #None, f"bad checksum: {data.hex()}"
+        else:
+            depth_data = (data[1] << 8) | data[2]
+
+def run_gps():
+        global gps_data
+        print(f"Reading {GPS_PORT} at {BAUD} baud. Ctrl+C to stop.")
+        last_status = 0
+        while True:
+            raw = GPS_PORT.readline().decode("ascii", errors="ignore").strip()
+            if not checksum_ok(raw):
+                if raw and time.time() - last_status > 10:
+                    print("Waiting for valid data...")
+                    last_status = time.time()
+                continue
+
+            fields = raw[1:].split("*")[0].split(",")
+            if fields[0][2:] != "GGA":
+                continue
+
+            #variable to store all data "utc",['lat'],['lon'],[alt_m],['sats'],['hdop']
+            fix = parse_gga(fields)
+            if fix is None:
+                if time.time() - last_status > 5:
+                    print("Receiving data, no position fix yet (try a window or outdoors)")
+                    last_status = time.time()
+                continue
+            #updates gps_data if theres an update
+            if fix:
+                gps_data['lat'] = fix['lat']
+                gps_data['lon'] = fix['lon']
+    
+def main():
+    threading.Thread(target=run_gps, daemon=True).start()
+    threading.Thread(target=read_distance_mm, daemon=True).start()
+    with open(CSV_PATH, 'w') as writer:
+        writer.write("Depth(cm), lat, lon, time\n")
+        while True:
+            writer.write(f'{depth_data / 10:.1f}, {gps_data['lat']}, {gps_data['lon']}')
+            time.sleep(0.2)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nStopped.")
