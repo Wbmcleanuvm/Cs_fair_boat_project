@@ -10,6 +10,12 @@ GPS_PORT = serial.Serial("/dev/ttyAMA5", 9600, timeout=1)
 DEPTH_PORT = serial.Serial("/dev/serial0", 115200, timeout=0.2)
 BAUD = 9600
 CSV_PATH = Path(__file__).resolve().parent / "log.csv"
+gps_data = {
+    "lat": None,
+    "lon": None,
+    'time': None
+}
+depth_data = None
 
 #helper function for gps
 def checksum_ok(line):
@@ -51,20 +57,20 @@ def parse_gga(fields):
     }
 
 #sensor function
-def read_distance_mm(port):
-    port.reset_input_buffer()
-    port.write(b"\x55")  # trigger one measurement
-    data = port.read(4)
+def read_distance_mm():
     global depth_data
     while True:
+        DEPTH_PORT.reset_input_buffer()
+        DEPTH_PORT.write(b"\x55")  # trigger one measurement
+        data = DEPTH_PORT.read(4)
         if len(data) != 4:
-            break 
+            continue 
             #None, f"no reply (got {len(data)} bytes: {data.hex()})"
         if data[0] != 0xFF:
-            break 
+            continue 
             #None, f"bad header: {data.hex()}"
         if (data[0] + data[1] + data[2]) & 0xFF != data[3]:
-            break 
+            continue 
             #None, f"bad checksum: {data.hex()}"
         else:
             depth_data = (data[1] << 8) | data[2]
@@ -84,7 +90,6 @@ def run_gps():
             fields = raw[1:].split("*")[0].split(",")
             if fields[0][2:] != "GGA":
                 continue
-
             #variable to store all data "utc",['lat'],['lon'],[alt_m],['sats'],['hdop']
             fix = parse_gga(fields)
             if fix is None:
@@ -96,17 +101,23 @@ def run_gps():
             if fix:
                 gps_data['lat'] = fix['lat']
                 gps_data['lon'] = fix['lon']
+                gps_data['time'] = fix['utc']
     
 def main():
     threading.Thread(target=run_gps, daemon=True).start()
     threading.Thread(target=read_distance_mm, daemon=True).start()
     with open(CSV_PATH, 'w') as writer:
-        writer.write("Depth(cm), lat, lon, time\n")
+        writer.write("Depth(cm), lat, lon, gps_time\n")
         while True:
-            writer.write(f'{depth_data / 10:.1f}, {gps_data['lat']}, {gps_data['lon']}')
+            try:
+                writer.write(f"{depth_data / 10:.1f}, {gps_data['lat']}, {gps_data['lon']}, {gps_data['time']}\n")
+            except TypeError:
+                pass
+            writer.flush()
             time.sleep(0.2)
 
 if __name__ == "__main__":
+    print("Running both gps and depth sensor!")
     try:
         main()
     except KeyboardInterrupt:
