@@ -1,6 +1,7 @@
 import csv
 import sys
 import time
+import socket
 from pathlib import Path
 import threading
 
@@ -76,6 +77,39 @@ def read_distance_mm():
         else:
             depth_data = (data[1] << 8) | data[2]
 
+client = None
+
+# Bluetooth Function
+def accept():
+    global client
+    while True:
+        new_client, address = server.accept()
+        new_client.settimeout(0.5)
+        old, client = client, new_client
+        if old:
+            old.close()
+        print("Laptop connected:", address)
+
+# Bluetooth Function
+def send(text):
+    global client
+    current = client                
+    if current is None:
+        return                      
+    try:
+        current.sendall((text + "\n").encode())
+    except OSError:
+        current.close()
+        if client is current:
+            client = None
+        print("Laptop disconnected")
+
+server = socket.socket(
+    socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+server.bind(("00:00:00:00:00:00", 4)) 
+server.listen(1)
+threading.Thread(target=accept, daemon=True).start()
+
 def run_gps():
         global gps_data
         print(f"Reading {GPS_PORT} at {BAUD} baud. Ctrl+C to stop.")
@@ -111,11 +145,17 @@ def main():
     with open(CSV_PATH, 'w') as writer:
         writer.write("Depth(cm), lat, lon, gps_time\n")
         while True:
-            try:
-                writer.write(f"{depth_data / 10:.1f}, {gps_data['lat']:.3f}, {gps_data['lon']:.3f}, {gps_data['time']}\n")
-            except TypeError:
-                pass
-            writer.flush()
+            depth = depth_data
+            lat, lon, gps_time = gps_data['lat'], gps_data['lon'], gps_data['time']
+
+            if depth is None or lat is None or lon is None:
+                send("Waiting for sensor data...")
+            else:
+                line = f"{depth / 10:.1f}, {lat:.6f}, {lon:.6f}, {gps_time}"
+                writer.write(line + "\n")
+                writer.flush()
+                send(line)
+                
             time.sleep(0.2)
     print()
 
